@@ -1247,9 +1247,9 @@ pub fn fields(
                     } else {
                         let wproxy = Ident::new("FieldWriter", span);
                         let uwidth = &unsuffixed(width);
-                        if value_write_ty == "u8" && safety != Safety::Safe {
+                        if value_write_ty == "u8" && safety == Safety::Unsafe {
                             quote! { crate::#wproxy<'a, REG, #uwidth> }
-                        } else if safety != Safety::Safe {
+                        } else if safety == Safety::Unsafe {
                             quote! { crate::#wproxy<'a, REG, #uwidth, #value_write_ty> }
                         } else {
                             let safe_ty = safety.ident(width);
