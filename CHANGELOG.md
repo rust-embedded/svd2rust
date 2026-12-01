@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Fix duplicate type definitions when a cluster contains a register or
+  cluster with the same name (e.g. psoc6 `FM_CTL`); the cluster's register
+  block struct now gets `Cluster` appended
+
 - Add `#[used]` to the generated interrupt vector table statics so they are not
   dropped by the linker with lto
 - Improve documentation for RISC-V settings file

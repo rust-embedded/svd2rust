@@ -488,11 +488,36 @@ fn make_comment(size: u32, offset: u32, description: &str) -> String {
     }
 }
 
+/// Compute the type ident for a cluster's register block struct.
+///
+/// A child register or cluster can have the same type name as the
+/// cluster's block struct (e.g. the psoc6 `FM_CTL` cluster contains an
+/// `FM_CTL` register); they share the cluster's module, so the names
+/// would collide (E0428). Disambiguate the struct by appending `Cluster`.
+fn cluster_block_ty(cluster: &Cluster, config: &Config, span: Span) -> Ident {
+    let name = cluster.name.remove_dim();
+    let collides = |ty: &Ident| {
+        cluster.children.iter().any(|erc| match erc {
+            RegisterCluster::Register(r) => {
+                ident(&r.name.remove_dim(), config, "register", span) == *ty
+            }
+            RegisterCluster::Cluster(c) => cluster_block_ty(c, config, span) == *ty,
+        })
+    };
+    let mut ty = ident(&name, config, "cluster", span);
+    let mut suffix = "cluster".to_string();
+    while collides(&ty) {
+        ty = ident(&format!("{name}_{suffix}"), config, "cluster", span);
+        suffix.push_str("_cluster");
+    }
+    ty
+}
+
 fn register_or_cluster_block(
     ercs: &[RegisterCluster],
     path: &BlockPath,
     derive_infos: &[DeriveInfo],
-    name: Option<&str>,
+    block_name: Option<(&str, Ident)>,
     doc: &str,
     size: Option<u32>,
     config: &Config,
@@ -599,8 +624,7 @@ fn register_or_cluster_block(
     });
 
     let mut doc_alias = None;
-    let block_ty = if let Some(name) = name {
-        let ty = ident(name, config, "cluster", span);
+    let block_ty = if let Some((name, ty)) = block_name {
         if ty != name {
             doc_alias = Some(quote!(#[doc(alias = #name)]));
         }
@@ -961,7 +985,7 @@ fn expand_cluster(
         cluster.name.remove_dim()
     };
     let span = Span::call_site();
-    let ty = name_to_ty(ident(&ty_name, config, "cluster", span));
+    let ty = name_to_ty(cluster_block_ty(cluster, config, span));
 
     match cluster {
         Cluster::Single(info) => {
@@ -1362,7 +1386,7 @@ fn cluster_block(
     // name_snake_case needs to take into account array type.
     let span = Span::call_site();
     let mod_ty = ident(&mod_name, config, "cluster_mod", span);
-    let block_ty = ident(&mod_name, config, "cluster", span);
+    let block_ty = cluster_block_ty(c, config, span);
 
     if let Some(dpath) = dpath {
         let dparent = dpath.parent().unwrap();
@@ -1371,12 +1395,13 @@ fn cluster_block(
         } else {
             util::block_path_to_ty(&dparent, config, span)
         };
-        let dname = index.clusters.get(&dpath).unwrap().name.remove_dim();
+        let dcluster = index.clusters.get(&dpath).unwrap();
+        let dname = dcluster.name.remove_dim();
         let mut mod_derived = derived.clone();
         derived
             .path
             .segments
-            .push(path_segment(ident(&dname, config, "cluster", span)));
+            .push(path_segment(cluster_block_ty(dcluster, config, span)));
         mod_derived
             .path
             .segments
@@ -1403,7 +1428,7 @@ fn cluster_block(
             &c.children,
             &path.new_cluster(&c.name),
             &mod_derive_infos,
-            Some(&mod_name),
+            Some((&mod_name, block_ty.clone())),
             &doc,
             cluster_size,
             config,
