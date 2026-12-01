@@ -6,7 +6,7 @@ use crate::svd::{
 use log::warn;
 use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream};
 use quote::quote;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::{borrow::Cow, collections::BTreeMap};
 use svd_parser::expand::{
@@ -608,6 +608,47 @@ impl<'a> RWEnum<'a> {
     }
 }
 
+/// Signature of an enum's contents, used to tell apart enums that only
+/// share a name from enums that are truly identical.
+fn enum_signature(ev: &EV) -> String {
+    match ev {
+        EV::New(evs) => evs
+            .values
+            .iter()
+            .map(|v| format!("{}={:?}", v.name, v.value))
+            .collect::<Vec<_>>()
+            .join(","),
+        EV::Derived(_, base) => format!("derived:{base:?}"),
+    }
+}
+
+/// Resolve the type name for a field's enum inside a register module,
+/// disambiguating colliding enumeratedValues names by appending the field
+/// name. Returns the name to use and whether the enum still needs to be
+/// emitted (false when the same field already emitted the enum, e.g. a
+/// read/write pair sharing it). Even an identical enum cannot be shared
+/// between fields: their reader and writer types alias the same
+/// `FieldReader`/`FieldWriter` and would get duplicate inherent methods.
+fn resolve_enum_name(
+    used_enums: &mut HashMap<String, (String, String)>,
+    base_name: String,
+    ev: &EV,
+    field_name: &str,
+) -> (String, bool) {
+    let sig = enum_signature(ev);
+    let mut candidate = base_name;
+    loop {
+        match used_enums.get(&candidate) {
+            None => {
+                used_enums.insert(candidate.clone(), (sig, field_name.to_string()));
+                return (candidate, true);
+            }
+            Some((s, f)) if *s == sig && f == field_name => return (candidate, false),
+            Some(_) => candidate = format!("{candidate}{field_name}"),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn fields(
     mut fields: Vec<&Field>,
@@ -636,6 +677,13 @@ pub fn fields(
     let mut write_enum_derives = HashSet::new();
     let mut reader_derives = HashSet::new();
     let mut writer_derives = HashSet::new();
+
+    // Enum type names already emitted in this register module, mapped to a
+    // signature of their contents. Different fields can declare
+    // enumeratedValues with the same name (e.g. many NXP SVDs name them all
+    // `ENUM`); identical enums are emitted once, while conflicting ones get
+    // the field name appended.
+    let mut used_enums: HashMap<String, (String, String)> = HashMap::new();
 
     // TODO enumeratedValues
     let inline = quote! { #[inline(always)] };
@@ -770,7 +818,7 @@ pub fn fields(
                 };
                 // get the type of value structure. It can be generated from either name field
                 // in enumeratedValues if it's an enumeration, or from field name directly if it's not.
-                let value_read_ty = ident(
+                let base_read_name = ident(
                     if config.field_names_for_enums {
                         &name
                     } else {
@@ -779,7 +827,15 @@ pub fn fields(
                     config,
                     fmt,
                     span,
+                )
+                .to_string();
+                let (read_name, emit_read_enum) = resolve_enum_name(
+                    &mut used_enums,
+                    base_read_name,
+                    &ev,
+                    &ident(&name, config, fmt, span).to_string(),
                 );
+                let value_read_ty = Ident::new(&read_name, span);
 
                 match ev {
                     EV::New(evs) => {
@@ -807,14 +863,16 @@ pub fn fields(
                         // else, generate enumeratedValues into a Rust enum with functions for each variant.
                         if variants.is_empty() && def.is_none() {
                             // generate struct VALUE_READ_TY_A(fty) and From<fty> for VALUE_READ_TY_A.
-                            add_with_no_variants(
-                                mod_items,
-                                &value_read_ty,
-                                &fty,
-                                &description,
-                                rv,
-                                config,
-                            );
+                            if emit_read_enum {
+                                add_with_no_variants(
+                                    mod_items,
+                                    &value_read_ty,
+                                    &fty,
+                                    &description,
+                                    rv,
+                                    config,
+                                );
+                            }
                         } else {
                             // do we have finite definition of this enumeration in svd? If not, the later code would
                             // return an Option when the value read from field does not match any defined values.
@@ -822,26 +880,30 @@ pub fn fields(
 
                             // generate enum VALUE_READ_TY_A { ... each variants ... } and and From<fty> for VALUE_READ_TY_A.
                             if let Some(def) = def.as_ref() {
-                                add_from_variants(
-                                    mod_items,
-                                    variants.iter().chain(std::iter::once(def)),
-                                    &value_read_ty,
-                                    &fty,
-                                    &description,
-                                    rv,
-                                    config,
-                                );
+                                if emit_read_enum {
+                                    add_from_variants(
+                                        mod_items,
+                                        variants.iter().chain(std::iter::once(def)),
+                                        &value_read_ty,
+                                        &fty,
+                                        &description,
+                                        rv,
+                                        config,
+                                    );
+                                }
                                 has_reserved_variant = false;
                             } else {
-                                add_from_variants(
-                                    mod_items,
-                                    variants.iter(),
-                                    &value_read_ty,
-                                    &fty,
-                                    &description,
-                                    rv,
-                                    config,
-                                );
+                                if emit_read_enum {
+                                    add_from_variants(
+                                        mod_items,
+                                        variants.iter(),
+                                        &value_read_ty,
+                                        &fty,
+                                        &description,
+                                        rv,
+                                        config,
+                                    );
+                                }
                                 has_reserved_variant = evs.values.len() != (1 << width);
                             }
 
@@ -935,7 +997,7 @@ pub fn fields(
                         } else {
                             ident(&base.name, config, fmt, span)
                         };
-                        if !derives.contains(&value_read_ty) {
+                        if emit_read_enum && !derives.contains(&value_read_ty) {
                             let base_path = base_syn_path(base, &fpath, &base_ident, config)?;
                             mod_items.extend(quote! {
                                 #[doc = #description]
@@ -1122,7 +1184,7 @@ pub fn fields(
                     derives = &mut enum_derives;
                     fmt = "enum_name";
                 };
-                let value_write_ty = ident(
+                let base_write_name = ident(
                     if config.field_names_for_enums {
                         &name
                     } else {
@@ -1131,7 +1193,15 @@ pub fn fields(
                     config,
                     fmt,
                     span,
+                )
+                .to_string();
+                let (write_name, emit_write_enum) = resolve_enum_name(
+                    &mut used_enums,
+                    base_write_name,
+                    &ev,
+                    &ident(&name, config, fmt, span).to_string(),
                 );
+                let value_write_ty = Ident::new(&write_name, span);
 
                 match ev {
                     EV::New(evs) => {
@@ -1154,7 +1224,7 @@ pub fn fields(
                         }
 
                         // generate write value structure and From conversation if we can't reuse read value structure.
-                        if rwenum.generate_write_enum() {
+                        if emit_write_enum && rwenum.generate_write_enum() {
                             if variants.is_empty() {
                                 add_with_no_variants(
                                     mod_items,
@@ -1198,7 +1268,10 @@ pub fn fields(
                         } else {
                             ident(&base.name, config, fmt, span)
                         };
-                        if rwenum.generate_write_enum() && !derives.contains(&value_write_ty) {
+                        if emit_write_enum
+                            && rwenum.generate_write_enum()
+                            && !derives.contains(&value_write_ty)
+                        {
                             let base_path = base_syn_path(base, &fpath, &base_ident, config)?;
                             mod_items.extend(quote! {
                                 #[doc = #description]
