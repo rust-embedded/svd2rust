@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Fields whose declared access is incompatible with the register's access
+  (e.g. a read-only field inside a write-only register) now follow the
+  register's access instead of failing generation
 - Add `#[used]` to the generated interrupt vector table statics so they are not
   dropped by the linker with lto
 - Improve documentation for RISC-V settings file

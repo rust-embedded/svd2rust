@@ -677,6 +677,19 @@ pub fn fields(
             && (f.access != Some(Access::WriteOnly))
             && (f.access != Some(Access::WriteOnce));
         let can_write = can_write && (f.access != Some(Access::ReadOnly));
+        // Some vendor SVDs declare a field access incompatible with the
+        // register's access (e.g. a read-only field inside a write-only
+        // register), leaving the field neither readable nor writable.
+        // Follow the register's access for such fields instead of failing.
+        let (can_read, can_write) = if !can_read && !can_write {
+            warn!(
+                "Field {fpath} access {:?} is incompatible with the register access {access:?}; using the register access",
+                f.access
+            );
+            (access.can_read(), access.can_write())
+        } else {
+            (can_read, can_write)
+        };
 
         let mask = u64::MAX >> (64 - width);
         let hexmask = &util::digit_or_hex(mask);
