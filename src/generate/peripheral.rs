@@ -517,8 +517,11 @@ fn register_or_cluster_block(
 
     let span = Span::call_site();
     for (i, region) in regions.regions.iter().enumerate() {
-        // Check if we need padding
-        let pad = region.offset - last_end;
+        // Check if we need padding. Zero-sized regions (e.g. `ArrayProxy`
+        // fields for register arrays that cannot be emitted as Rust arrays)
+        // may lie inside the span of a previous region; they occupy no space
+        // in the struct, so they never need padding.
+        let pad = region.offset.saturating_sub(last_end);
         if pad != 0 {
             let name = Ident::new(&format!("_reserved{i}"), span);
             let pad = util::hex(pad as u64);
@@ -575,7 +578,9 @@ fn register_or_cluster_block(
                 #name: [u8; #pad],
             })
         }
-        last_end = region.end;
+        // A zero-sized region inside a previous region's span must not move
+        // the end position backwards.
+        last_end = last_end.max(region.end);
     }
 
     if let Some(size) = size {

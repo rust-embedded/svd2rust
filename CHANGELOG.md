@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Fix a subtract-with-overflow panic (and huge bogus `_reserved` padding in
+  release mode) when a non-convertible register array produces a zero-size
+  `ArrayProxy` region that sorts inside a previous region's span, e.g.
+  overlapping 32/16/8-bit views of the same registers (Renesas `PmnPFS` /
+  `PmnPFS_HA` / `PmnPFS_BY`)
 - Fix wrong code generation when a field's `enumeratedValues` derives from a
   field that appears later in the same register
 - Add `Config::load_settings_file` so library users who call `render`
