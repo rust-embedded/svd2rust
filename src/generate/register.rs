@@ -74,6 +74,13 @@ pub fn render(
     let description = util::escape_special_chars(&description);
 
     if let Some(dpath) = dpath.as_ref() {
+        let base = index.registers.get(dpath).unwrap();
+        if let Some(merged) = merged_derived_register(register, base) {
+            // The derived register resolves to different spec properties
+            // than its base, so it can no longer share the base register's
+            // items. Render it as a standalone register instead.
+            return render(&merged, path, None, index, config);
+        }
         let mut derived = if &dpath.block == path {
             type_path(Punctuated::new())
         } else {
@@ -1757,4 +1764,34 @@ fn enums_to_map(evs: &EnumeratedValues) -> BTreeMap<u64, &EnumeratedValue> {
 
 fn minimal_hole(map: &BTreeMap<u64, &EnumeratedValue>, width: u32) -> Option<u64> {
     (0..(1u64 << width)).find(|&v| !map.contains_key(&v))
+}
+
+/// Returns the derived register merged into a standalone copy when its
+/// resolved register properties differ from the base register it derives
+/// from, or `None` when the base register's items can be shared as-is.
+///
+/// Derived registers inherit the base register's properties, but may
+/// override any of them (e.g. `resetValue`). Sharing the base register's
+/// `RegisterSpec` in that case would silently use the wrong reset value,
+/// access or size for the derived register.
+fn merged_derived_register(register: &Register, base: &Register) -> Option<Register> {
+    let (Register::Single(info), Register::Single(base_info)) = (register, base) else {
+        return None;
+    };
+    let (p, bp) = (&info.properties, &base_info.properties);
+    let diverged = p.size != bp.size
+        || p.access != bp.access
+        || p.reset_value != bp.reset_value
+        || p.reset_mask != bp.reset_mask
+        || info.read_action != base_info.read_action
+        || info.modified_write_values != base_info.modified_write_values
+        || info.write_constraint != base_info.write_constraint;
+    if !diverged {
+        return None;
+    }
+    let mut merged = register.clone();
+    if let Register::Single(info) = &mut merged {
+        info.derived_from = None;
+    }
+    Some(merged)
 }

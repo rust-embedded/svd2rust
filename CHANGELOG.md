@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Fix derived registers that override register properties (e.g. `resetValue`)
+  silently sharing the base register's spec; they are now rendered as
+  standalone registers with their own spec
 - Fix register array inference regression: a derived register array with
   sequential indexes from 0 was expanded into individual registers instead of
   generating a Rust array (#938)
