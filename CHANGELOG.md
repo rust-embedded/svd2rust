@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Fix derived registers that override register properties (e.g. `resetValue`)
+  silently sharing the base register's spec; they now get their own register
+  spec and field accessors while sharing the base register's field types
 - Add `#[used]` to the generated interrupt vector table statics so they are not
   dropped by the linker with lto
 - Improve documentation for RISC-V settings file
