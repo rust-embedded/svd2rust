@@ -1186,8 +1186,16 @@ fn expand_register(
                     if path == &di.block && !info_name.contains("[%s]") =>
                 {
                     ty_name = info_name.expand_dim(&index);
-                    ty_str = ty_name.clone();
-                    false
+                    // Force expansion and rename only when the derived array's
+                    // indexes do not form a sequence starting at 0, so we don't
+                    // get name collisions. A sequential derived array must stay
+                    // convertible to a Rust array.
+                    if sequential_indexes_from0 {
+                        convert_list
+                    } else {
+                        ty_str = ty_name.clone();
+                        false
+                    }
                 }
                 _ => convert_list,
             };
