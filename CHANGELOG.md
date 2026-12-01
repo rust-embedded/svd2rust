@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Fix register array inference regression: a derived register array with
+  sequential indexes from 0 was expanded into individual registers instead of
+  generating a Rust array (#938)
 - Fix a subtract-with-overflow panic (and huge bogus `_reserved` padding in
   release mode) when a non-convertible register array produces a zero-size
   `ArrayProxy` region that sorts inside a previous region's span, e.g.

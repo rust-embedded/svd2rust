@@ -1,4 +1,7 @@
 # Atmel - BAD-SVD missing resetValue
+- arch: cortex-m
+  mfgr: Atmel
+  chip: ATSAMD21E15L
 
 # Freescale
 - arch: cortex-m
