@@ -1186,8 +1186,20 @@ fn expand_register(
                     if path == &di.block && !info_name.contains("[%s]") =>
                 {
                     ty_name = info_name.expand_dim(&index);
-                    ty_str = ty_name.clone();
-                    false
+                    // Force expansion and rename unless the derived array can
+                    // keep its own register type: its indexes must form a
+                    // sequence starting at 0 (so there are no name collisions)
+                    // and its name must end with the dim placeholder (so the
+                    // array's `remove_dim` type matches the register module
+                    // that gets rendered; a placeholder in the middle of the
+                    // name, as in `P40%sPFS`, would leave the array type
+                    // undefined and collide the accessors, see #852).
+                    if sequential_indexes_from0 && ends_with_index {
+                        convert_list
+                    } else {
+                        ty_str = ty_name.clone();
+                        false
+                    }
                 }
                 _ => convert_list,
             };
