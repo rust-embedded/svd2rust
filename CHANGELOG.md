@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Fix a subtract-with-overflow panic (and huge bogus `_reserved` padding in
+  release mode) when a non-convertible register array produces a zero-size
+  `ArrayProxy` region that sorts inside a previous region's span, e.g.
+  overlapping 32/16/8-bit views of the same registers (Renesas `PmnPFS` /
+  `PmnPFS_HA` / `PmnPFS_BY`)
 - Add `#[used]` to the generated interrupt vector table statics so they are not
   dropped by the linker with lto
 - Improve documentation for RISC-V settings file
