@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Account for the tail alignment padding of `#[repr(C)]` cluster structs
+  when laying out register blocks; registers following a cluster whose
+  content size is not a multiple of its alignment were placed at wrong
+  offsets
 - Add `#[used]` to the generated interrupt vector table statics so they are not
   dropped by the linker with lto
 - Improve documentation for RISC-V settings file

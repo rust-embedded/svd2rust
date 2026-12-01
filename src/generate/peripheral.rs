@@ -898,7 +898,11 @@ fn is_derivable(
 /// [cluster_info_size_in_bits].
 fn cluster_size_in_bits(cluster: &Cluster, path: &BlockPath, config: &Config) -> Result<u32> {
     match cluster {
-        Cluster::Single(info) => cluster_info_size_in_bits(info, path, config),
+        Cluster::Single(info) => {
+            let size = cluster_info_size_in_bits(info, path, config)?;
+            let align = cluster_info_align_in_bits(info, path, config)?;
+            Ok(cluster_struct_size_in_bits(size, align))
+        }
         // If the contained array cluster has a mismatch between the
         // dimIncrement and the size of the array items, then the array
         // will get expanded in expand_cluster below.  The overall size
@@ -939,6 +943,38 @@ fn cluster_info_size_in_bits(info: &ClusterInfo, path: &BlockPath, config: &Conf
     Ok(size)
 }
 
+/// Recursively calculate the alignment of a ClusterInfo's generated struct.
+/// The struct is `#[repr(C)]`, so its alignment is the largest alignment of
+/// its fields, i.e. the largest register (or nested cluster) size.
+fn cluster_info_align_in_bits(
+    info: &ClusterInfo,
+    path: &BlockPath,
+    config: &Config,
+) -> Result<u32> {
+    let mut align = 0;
+    for c in &info.children {
+        let child_align = match c {
+            RegisterCluster::Register(reg) => {
+                expand_register(reg, path, &DeriveInfo::Root, config)?
+                    .iter()
+                    .map(|rbf| rbf.size)
+                    .max()
+                    .unwrap_or(0)
+            }
+            RegisterCluster::Cluster(clust) => cluster_info_align_in_bits(clust, path, config)?,
+        };
+        align = align.max(child_align);
+    }
+    Ok(align)
+}
+
+/// A `#[repr(C)]` struct's size is a multiple of its alignment, so a cluster
+/// struct includes tail padding when its content size is not. Account for it
+/// when laying out what follows the cluster.
+fn cluster_struct_size_in_bits(size: u32, align: u32) -> u32 {
+    size.next_multiple_of(align.max(1))
+}
+
 /// Render a given cluster (and any children) into `RegisterBlockField`s
 fn expand_cluster(
     cluster: &Cluster,
@@ -965,7 +1001,9 @@ fn expand_cluster(
 
     match cluster {
         Cluster::Single(info) => {
-            let doc = make_comment(cluster_size, info.address_offset, &description);
+            let align = cluster_info_align_in_bits(info, path, config)?;
+            let struct_size = cluster_struct_size_in_bits(cluster_size, align);
+            let doc = make_comment(struct_size, info.address_offset, &description);
             let name: Ident = ident(&info.name, config, "cluster_accessor", span);
             let syn_field = new_syn_field(name.clone(), ty.clone());
             let accessor = Accessor::Reg(RegAccessor {
@@ -978,7 +1016,7 @@ fn expand_cluster(
             cluster_expanded.push(RegisterBlockField {
                 syn_field,
                 offset: info.address_offset,
-                size: cluster_size,
+                size: struct_size,
                 accessors: vec![accessor],
             })
         }
