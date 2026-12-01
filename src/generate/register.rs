@@ -608,6 +608,74 @@ impl<'a> RWEnum<'a> {
     }
 }
 
+/// Collect a field's enumerated values, resolving `derivedFrom` references the same way the
+/// field generation loop does.
+fn field_lookup_results(
+    f: &Field,
+    fdpath: Option<&FieldPath>,
+    fpath: &FieldPath,
+    index: &Index,
+) -> Result<Vec<(EnumeratedValues, Option<EnumPath>)>> {
+    let mut lookup_results = Vec::new();
+    for mut ev in f.enumerated_values.clone().into_iter() {
+        let mut epath = None;
+        let dpath = ev.derived_from.take();
+        if let Some(dpath) = dpath {
+            epath = Some(derive_enumerated_values(&mut ev, &dpath, fpath, index)?);
+            // TODO: remove this hack
+            if let Some(epath) = epath.as_ref() {
+                ev = (*index.evs.get(epath).unwrap()).clone();
+            }
+        } else if let Some(path) = fdpath {
+            epath = Some(
+                path.new_enum(
+                    ev.name
+                        .clone()
+                        .unwrap_or_else(|| path.name.remove_dim().into()),
+                ),
+            );
+        }
+        lookup_results.push((ev, epath));
+    }
+    Ok(lookup_results)
+}
+
+/// Select the read/write enumerated value combination for a field.
+fn rwenum_of<'a>(
+    lookup_results: &'a [(EnumeratedValues, Option<EnumPath>)],
+    can_read: bool,
+    can_write: bool,
+    fpath: &FieldPath,
+) -> Result<RWEnum<'a>> {
+    Ok(
+        match (
+            can_read,
+            lookup_filter(lookup_results, Usage::Read),
+            can_write,
+            lookup_filter(lookup_results, Usage::Write),
+        ) {
+            (true, Some(e1), true, Some(e2)) if e1.0 == e2.0 => RWEnum::ReadWriteCommon(e1.into()),
+            (true, Some(e1), true, Some(e2)) => {
+                RWEnum::ReadWrite(ReadEnum::Enum(e1.into()), WriteEnum::Enum(e2.into()))
+            }
+            (true, Some(e), true, None) => {
+                RWEnum::ReadWrite(ReadEnum::Enum(e.into()), WriteEnum::Raw)
+            }
+            (true, None, true, Some(e)) => {
+                RWEnum::ReadWrite(ReadEnum::Raw, WriteEnum::Enum(e.into()))
+            }
+            (true, Some(e), false, _) => RWEnum::Read(ReadEnum::Enum(e.into())),
+            (true, None, false, _) => RWEnum::Read(ReadEnum::Raw),
+            (false, _, true, Some(e)) => RWEnum::Write(WriteEnum::Enum(e.into())),
+            (false, _, true, None) => RWEnum::Write(WriteEnum::Raw),
+            (true, None, true, None) => RWEnum::ReadWrite(ReadEnum::Raw, WriteEnum::Raw),
+            (false, _, false, _) => {
+                return Err(anyhow!("Field {fpath} is not writtable or readable"))
+            }
+        },
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn fields(
     mut fields: Vec<&Field>,
@@ -636,6 +704,70 @@ pub fn fields(
     let mut write_enum_derives = HashSet::new();
     let mut reader_derives = HashSet::new();
     let mut writer_derives = HashSet::new();
+
+    // Fill the enum derive hashsets before the main loop. Fields are processed sorted by bit
+    // offset, so a field with derived enumeratedValues can be handled before the field that
+    // generates the enum it derives from. Without the pre-pass its `pub use` re-export would
+    // be emitted even though the real enum is generated later in the same module, producing a
+    // self-referencing `pub use X as X` that collides with the enum (rust-embedded/svd2rust#966).
+    for &f in fields.iter() {
+        let mut f = f.clone();
+        let mut fdpath = None;
+        if let Some(dpath) = f.derived_from.take() {
+            fdpath = derive_field(&mut f, &dpath, rpath, index)?;
+        }
+        let fpath = rpath.new_field(&f.name);
+        let name = f.name.remove_dim();
+        let can_read = can_read
+            && (f.access != Some(Access::WriteOnly))
+            && (f.access != Some(Access::WriteOnce));
+        let can_write = can_write && (f.access != Some(Access::ReadOnly));
+        let lookup_results = field_lookup_results(&f, fdpath.as_ref(), &fpath, index)?;
+        let rwenum = rwenum_of(&lookup_results, can_read, can_write, &fpath)?;
+
+        if let Some(EV::New(evs)) = rwenum.read_enum() {
+            let value_read_ty = ident(
+                if config.field_names_for_enums {
+                    &name
+                } else {
+                    evs.name.as_deref().unwrap_or(&name)
+                },
+                config,
+                if rwenum.different_enums() {
+                    "enum_read_name"
+                } else {
+                    "enum_name"
+                },
+                span,
+            );
+            if rwenum.different_enums() {
+                read_enum_derives.insert(value_read_ty);
+            } else {
+                enum_derives.insert(value_read_ty);
+            }
+        }
+        if let Some(EV::New(evs)) = rwenum.write_enum() {
+            let value_write_ty = ident(
+                if config.field_names_for_enums {
+                    &name
+                } else {
+                    evs.name.as_deref().unwrap_or(&name)
+                },
+                config,
+                if rwenum.different_enums() {
+                    "enum_write_name"
+                } else {
+                    "enum_name"
+                },
+                span,
+            );
+            if rwenum.different_enums() {
+                write_enum_derives.insert(value_write_ty);
+            } else {
+                enum_derives.insert(value_write_ty);
+            }
+        }
+    }
 
     // TODO enumeratedValues
     let inline = quote! { #[inline(always)] };
@@ -691,53 +823,8 @@ pub fn fields(
             (true, true)
         };
 
-        let mut lookup_results = Vec::new();
-        for mut ev in f.enumerated_values.clone().into_iter() {
-            let mut epath = None;
-            let dpath = ev.derived_from.take();
-            if let Some(dpath) = dpath {
-                epath = Some(derive_enumerated_values(&mut ev, &dpath, &fpath, index)?);
-                // TODO: remove this hack
-                if let Some(epath) = epath.as_ref() {
-                    ev = (*index.evs.get(epath).unwrap()).clone();
-                }
-            } else if let Some(path) = fdpath.as_ref() {
-                epath = Some(
-                    path.new_enum(
-                        ev.name
-                            .clone()
-                            .unwrap_or_else(|| path.name.remove_dim().into()),
-                    ),
-                );
-            }
-            lookup_results.push((ev, epath));
-        }
-
-        let rwenum = match (
-            can_read,
-            lookup_filter(&lookup_results, Usage::Read),
-            can_write,
-            lookup_filter(&lookup_results, Usage::Write),
-        ) {
-            (true, Some(e1), true, Some(e2)) if e1.0 == e2.0 => RWEnum::ReadWriteCommon(e1.into()),
-            (true, Some(e1), true, Some(e2)) => {
-                RWEnum::ReadWrite(ReadEnum::Enum(e1.into()), WriteEnum::Enum(e2.into()))
-            }
-            (true, Some(e), true, None) => {
-                RWEnum::ReadWrite(ReadEnum::Enum(e.into()), WriteEnum::Raw)
-            }
-            (true, None, true, Some(e)) => {
-                RWEnum::ReadWrite(ReadEnum::Raw, WriteEnum::Enum(e.into()))
-            }
-            (true, Some(e), false, _) => RWEnum::Read(ReadEnum::Enum(e.into())),
-            (true, None, false, _) => RWEnum::Read(ReadEnum::Raw),
-            (false, _, true, Some(e)) => RWEnum::Write(WriteEnum::Enum(e.into())),
-            (false, _, true, None) => RWEnum::Write(WriteEnum::Raw),
-            (true, None, true, None) => RWEnum::ReadWrite(ReadEnum::Raw, WriteEnum::Raw),
-            (false, _, false, _) => {
-                return Err(anyhow!("Field {fpath} is not writtable or readable"))
-            }
-        };
+        let lookup_results = field_lookup_results(&f, fdpath.as_ref(), &fpath, index)?;
+        let rwenum = rwenum_of(&lookup_results, can_read, can_write, &fpath)?;
 
         let brief_suffix = if let Field::Array(_, de) = &f {
             if let Some(range) = de.indexes_as_range() {
