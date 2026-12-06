@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Add `Config::load_settings_file` so library users who call `render`
+  directly can apply `settings_file` ([#889](https://github.com/rust-embedded/svd2rust/issues/889))
+
 - Generate checked field writers (`Range`/`RangeFrom`/`RangeTo` safety markers)
   for fields whose `writeConstraint` covers only part of the bit range, so the
   generated `set()` validates the written value instead of accepting any value

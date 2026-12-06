@@ -45,6 +45,10 @@ pub struct Config {
     pub field_names_for_enums: bool,
     pub base_address_shift: u64,
     /// Path to YAML file with chip-specific settings
+    ///
+    /// [`generate`](crate::generate) reads this file. If you call
+    /// [`render`](crate::generate::device::render) directly, call
+    /// [`Config::load_settings_file`] first.
     pub settings_file: Option<PathBuf>,
     /// Chip-specific settings
     pub settings: Settings,
@@ -53,6 +57,28 @@ pub struct Config {
 impl Config {
     pub fn extra_build(&self) -> Option<TokenStream> {
         self.settings.extra_build()
+    }
+
+    /// Reads [`Config::settings_file`], if it is set, and merges it into
+    /// [`Config::settings`].
+    pub fn load_settings_file(&mut self) -> Result<()> {
+        match self.settings_file.as_ref() {
+            #[cfg(feature = "yaml")]
+            Some(settings) => {
+                use anyhow::Context;
+                let file =
+                    std::fs::read_to_string(settings).context("could not read settings file")?;
+                self.settings.update_from(
+                    Settings::from_yaml(&file).context("could not parse settings file")?,
+                );
+            }
+            #[cfg(not(feature = "yaml"))]
+            Some(_) => {
+                bail!("Support for yaml config files is not available because svd2rust was compiled without the yaml feature");
+            }
+            None => {}
+        }
+        Ok(())
     }
 }
 
@@ -423,3 +449,35 @@ impl FromStr for CratePath {
 
 pub mod avr;
 pub mod riscv;
+
+#[cfg(all(test, feature = "serde", feature = "yaml"))]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn load_settings_file() {
+        let path = std::env::temp_dir().join(format!(
+            "svd2rust-settings-test-{}.yaml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "html_url: https://example.com/chip.html
+",
+        )
+        .unwrap();
+
+        let mut config = Config {
+            settings_file: Some(path.clone()),
+            ..Default::default()
+        };
+        let result = config.load_settings_file();
+        std::fs::remove_file(&path).unwrap();
+        result.unwrap();
+
+        assert_eq!(
+            config.settings.html_url.unwrap().as_str(),
+            "https://example.com/chip.html"
+        );
+    }
+}

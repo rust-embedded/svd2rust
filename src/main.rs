@@ -345,21 +345,7 @@ Ignore this option if you are not building your own FPGA based soft-cores."),
         }
     }
 
-    match config.settings_file.as_ref() {
-        #[cfg(feature = "yaml")]
-        Some(settings) => {
-            let file = std::fs::read_to_string(settings).context("could not read settings file")?;
-            config.settings.update_from(
-                svd2rust::config::Settings::from_yaml(&file)
-                    .context("could not parse settings file")?,
-            )
-        }
-        #[cfg(not(feature = "yaml"))]
-        Some(_) => {
-            return Err(anyhow::anyhow!("Support for yaml config files is not available because svd2rust was compiled without the yaml feature"));
-        }
-        None => {}
-    };
+    config.load_settings_file()?;
 
     if let Some(file) = config.input.as_ref() {
         config.source_type = SourceType::from_path(file)
