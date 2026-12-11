@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Fix wrong code generation when a field's `enumeratedValues` derives from a
   field that appears later in the same register
+- Add `Config::load_settings_file` so library users who call `render`
+  directly can apply `settings_file` ([#979](https://github.com/rust-embedded/svd2rust/pull/979))
+- Generate checked field writers (`Range`/`RangeFrom`/`RangeTo` safety markers)
+  for fields whose `writeConstraint` covers only part of the bit range, so the
+  generated `set()` validates the written value instead of accepting any value
+  ([#969](https://github.com/rust-embedded/svd2rust/issues/969))
 - Add `#[used]` to the generated interrupt vector table statics so they are not
   dropped by the linker with lto
 - Improve documentation for RISC-V settings file
