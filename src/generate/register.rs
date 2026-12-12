@@ -73,13 +73,15 @@ pub fn render(
     }));
     let description = util::escape_special_chars(&description);
 
+    let mut share_field_types_from = None;
     if let Some(dpath) = dpath.as_ref() {
+        let base = index.registers.get(dpath).unwrap();
         let mut derived = if &dpath.block == path {
             type_path(Punctuated::new())
         } else {
             util::block_path_to_ty(&dpath.block, config, span)
         };
-        let dname = util::name_of(index.registers.get(dpath).unwrap(), config.ignore_groups);
+        let dname = util::name_of(base, config.ignore_groups);
         let mut mod_derived = derived.clone();
         derived
             .path
@@ -90,11 +92,26 @@ pub fn render(
             .segments
             .push(path_segment(ident(&dname, config, "register_mod", span)));
 
-        Ok(quote! {
-            pub use #derived as #reg_ty;
-            pub use #mod_derived as #mod_ty;
-        })
-    } else {
+        let Some(merged) = merged_derived_register(register, base) else {
+            // No spec-relevant property is overridden: share the base
+            // register's items.
+            return Ok(quote! {
+                pub use #derived as #reg_ty;
+                pub use #mod_derived as #mod_ty;
+            });
+        };
+        if &dpath.block == path && derived_fields_equal(register, base) {
+            // Only spec properties (e.g. `resetValue`) diverge: render this
+            // register's own spec and field accessors, but share the base
+            // register's field types.
+            share_field_types_from = Some(syn::parse_quote!(super::#mod_derived));
+        } else {
+            // Fields are overridden too, or the base register lives in
+            // another block: render the register as fully standalone.
+            return render(&merged, path, None, index, config);
+        }
+    }
+    {
         let regspec_ty = regspec(&name, config, span);
         let access = util::access_of(&register.properties, register.fields.as_deref());
         let accs = if access.can_read() && access.can_write() {
@@ -131,7 +148,14 @@ pub fn render(
             #doc_alias
             pub type #reg_ty = crate::Reg<#mod_ty::#regspec_ty>;
         });
-        let mod_items = render_register_mod(register, access, &rpath, index, config)?;
+        let mod_items = render_register_mod(
+            register,
+            access,
+            &rpath,
+            index,
+            config,
+            share_field_types_from.as_ref(),
+        )?;
 
         out.extend(quote! {
             #[doc = #description]
@@ -243,6 +267,7 @@ pub fn render_register_mod(
     rpath: &RegisterPath,
     index: &Index,
     config: &Config,
+    share_field_types_from: Option<&syn::TypePath>,
 ) -> Result<TokenStream> {
     let properties = &register.properties;
     let name = util::name_of(register, config.ignore_groups);
@@ -268,6 +293,14 @@ pub fn render_register_mod(
     let description = util::escape_special_chars(&description);
 
     let mut mod_items = TokenStream::new();
+
+    if let Some(base_mod) = share_field_types_from {
+        // Field types (readers, writers, enumerated values) are shared with
+        // the base register this one derives from.
+        mod_items.extend(quote! {
+            pub use #base_mod::*;
+        });
+    }
 
     let can_read = access.can_read();
     let can_write = access.can_write();
@@ -318,6 +351,15 @@ pub fn render_register_mod(
                 ))
             }
 
+            // When sharing field types with the base register, collect the
+            // field type definitions into a throwaway stream; only the
+            // accessor impls (returned separately) are needed here.
+            let mut field_items = TokenStream::new();
+            let field_items = if share_field_types_from.is_some() {
+                &mut field_items
+            } else {
+                &mut mod_items
+            };
             (
                 r_impl_items,
                 w_impl_items,
@@ -329,7 +371,7 @@ pub fn render_register_mod(
                 register.modified_write_values,
                 access,
                 properties,
-                &mut mod_items,
+                field_items,
                 rpath,
                 index,
                 config,
@@ -1757,4 +1799,43 @@ fn enums_to_map(evs: &EnumeratedValues) -> BTreeMap<u64, &EnumeratedValue> {
 
 fn minimal_hole(map: &BTreeMap<u64, &EnumeratedValue>, width: u32) -> Option<u64> {
     (0..(1u64 << width)).find(|&v| !map.contains_key(&v))
+}
+
+/// Returns the derived register merged into a standalone copy when its
+/// resolved register properties differ from the base register it derives
+/// from, or `None` when the base register's items can be shared as-is.
+///
+/// Derived registers inherit the base register's properties, but may
+/// override any of them (e.g. `resetValue`). Sharing the base register's
+/// `RegisterSpec` in that case would silently use the wrong reset value,
+/// access or size for the derived register.
+/// Whether a derived register has the same fields as the base register it
+/// derives from.
+fn derived_fields_equal(register: &Register, base: &Register) -> bool {
+    match (register, base) {
+        (Register::Single(info), Register::Single(base_info)) => info.fields == base_info.fields,
+        _ => false,
+    }
+}
+
+fn merged_derived_register(register: &Register, base: &Register) -> Option<Register> {
+    let (Register::Single(info), Register::Single(base_info)) = (register, base) else {
+        return None;
+    };
+    let (p, bp) = (&info.properties, &base_info.properties);
+    let diverged = p.size != bp.size
+        || p.access != bp.access
+        || p.reset_value != bp.reset_value
+        || p.reset_mask != bp.reset_mask
+        || info.read_action != base_info.read_action
+        || info.modified_write_values != base_info.modified_write_values
+        || info.write_constraint != base_info.write_constraint;
+    if !diverged {
+        return None;
+    }
+    let mut merged = register.clone();
+    if let Register::Single(info) = &mut merged {
+        info.derived_from = None;
+    }
+    Some(merged)
 }
